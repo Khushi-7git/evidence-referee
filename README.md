@@ -2,6 +2,35 @@
 
 **Evidence Referee** is a customer-discovery verification workspace built around *The Mom Test*. It helps founders test risky product assumptions using real interview evidence—separating concrete past behavior and financial commitments from compliments, hypotheticals, and leading-question bias—and includes shareable AI-moderated voice interviews.
 
+> **AI Agents for Founders Hackathon (HETIC 2026) submission.**
+> One early-stage founder task automated: **validating a risky assumption from customer interviews**, with the founder making every decision.
+
+| Item | Link |
+|---|---|
+| Live app (free for judges) |https://evidence-referee.onrender.com/|
+
+**Judge quick start (no setup):** open the live app, click **Load sample**. The cached session needs no AI calls and shows the headline *"5 sounded interested. Only 1 showed evidence."* Then click **Run live** to run the real pipeline. Judges can use the app without any login or paid account; Google Sign-In is only needed to create shareable interview studies.
+
+---
+
+## The Problem and the Agent
+
+Founders often hear "sounds great, I'd use it" and count it as validation. **Evidence Referee** reads interview transcripts and separates real evidence (past behaviour, money spent, workarounds) from compliments, future promises and answers to leading questions. Code, not AI, decides the final count, and the founder approves every tag.
+
+**Task automated:** tagging and checking customer-discovery interview evidence (customer discovery step of an entrepreneurial project).
+
+## Requirement Checklist
+
+| Hackathon requirement | Where it is met |
+|---|---|
+| One clearly defined founder task | Customer-discovery evidence review (above) |
+| At least one human checkpoint | Founder accepts or overrides every tag, then records Go / Pivot / Stop with a written reason. See [Human Judgment](#human-judgment) |
+| Reasoning or sources visible | Every counted number opens the exact quotes, speaker, question and reason. Quotes are verified word for word against the transcript |
+| Free models only (Equal Access AI Policy) | See [AI Disclosure](#ai-disclosure-statement) |
+| Architecture diagram | See [Architecture](#architecture) |
+| Time-Saved Report | See [Time-Saved Report](#time-saved-report) |
+| Responsible AI section | See [Responsible AI](#responsible-ai) |
+
 ---
 
 ## Key Features
@@ -31,6 +60,93 @@
 ### 4. English & Hinglish + Long Transcript Support
 - Handles English, Hindi, and code-mixed **Hinglish** (both Romanized and Devanagari scripts) while preserving verbatim non-translated quotes.
 - Automatically chunks very long pasted transcripts (up to **80,000 characters** in the Ledger and **30,000 characters** for participant submissions) while verifying quotes against the full source text.
+
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  F[Founder<br/>Google Sign-In] -->|assumption, pass mark, questions| UI[React app]
+  P[Participant<br/>no login, consent required] -->|voice or typed answers| UI
+  UI --> API[Express server<br/>server.ts]
+  API -->|text analysis, follow-ups, email draft| G[Gemini free tier]
+  API -->|question audio TTS, answer STT| N[Gnani Vachana<br/>serial queue + retry]
+  API --> DB[(Cloud Firestore<br/>security rules)]
+  G -->|JSON tags + quotes| V{Code check:<br/>quote found word for word?}
+  V -->|rejected quotes logged| L[Change log]
+  V -->|verified| R[Founder review:<br/>accept or override with reason]
+  R --> C[Code counts unique interviewees<br/>with accepted Strong quotes]
+  C --> D[Verdict vs pass mark]
+  D --> H[Founder decides:<br/>Go / Pivot / Stop + reason]
+```
+
+Gemini and Gnani keys stay on the server. Participant writes go through server routes, and Firestore rules block participants from reading transcripts, tags, the assumption, the pass mark or the verdict.
+
+## Human Judgment
+
+| The agent does | The human decides |
+|---|---|
+| Splits a transcript into evidence items and suggests a tag (Strong / Weak / Discounted) with a reason | Whether each tag is right. Overriding any tag requires a written reason that is saved in the Change Log |
+| Rejects any quote that is not in the transcript, in code | Nothing: this check is automatic, so invented quotes cannot count |
+| Counts unique interviewees with accepted Strong evidence and compares with the pass mark | The pass mark itself, which is set before the first transcript and then locked |
+| Suggests 3 non-leading follow-up questions | Which questions to ask next |
+| Drafts a neutral invite email | Whether to send it. The app never sends email: it opens a prefilled Gmail draft (recipients in BCC) or copies the text |
+| Shows the verdict | **Go / Pivot / Stop**, with a typed reason |
+
+Only tags the founder accepts count towards the verdict. AI suggestions alone never do.
+
+## AI Disclosure Statement
+
+**AI-assisted building:** the app was built with Google AI Studio (Build mode) using prompts written with help from Claude (Anthropic). Generated code was reviewed and tested by the team.
+> `claude , google ai studio `
+
+**AI used at runtime (free tiers only, no paid credits or subscriptions):**
+
+| Provider / model | Role | Plan |
+|---|---|---|
+| Google Gemini (`gemini-3.5-flash-lite` in `server.ts`) via `@google/genai` | Tag evidence, generate follow-up questions, draft invite emails, suggest neutral interview follow-ups | Free tier, server-side key |
+| Gemini TTS (`gemini-3.8-flash-lite-tts` in `server.ts`) | Fallback question voice, used only if Gnani TTS fails | Free tier |
+| Gnani Vachana **Timbre** TTS (`timbre-v3.0`) | Speaks the fixed interview questions (generated once and cached) | Free-tier signup credits, no top-ups |
+| Gnani Vachana **Prisma** STT (`prisma-v3.0`) | Transcribes participant voice answers, then audio is discarded | Free-tier signup credits, no top-ups |
+
+> `TODO: confirm each plan above matches your accounts, and add the measured numbers from the AI accounting panel.`
+
+**Estimated calls per run (from the code):**
+- Analysing one transcript: 1 Gemini call per 12,000-character segment (most interviews: 1 call).
+- Follow-up question suggestions for the founder: 1 call.
+- Invite email draft: 1 call per draft or regeneration.
+- Voice interview: up to 1 neutral follow-up call per fixed question (max 5 questions), 1 Gnani STT call per recorded clip (max 28 seconds), and cached Gnani TTS for fixed questions.
+- The app shows AI calls and tokens used per interview (AI accounting panel).
+
+| Task (one 5-interview study) | Before (manual) | After (with Evidence Referee) |
+|---|---|---|
+| Reading and tagging each transcript | 6 min per transcript | 3 min per transcript (includes AI wait and reviewing tags) |
+| Checking quotes are real | Included in the 6 min | Automatic |
+| Counting evidence against pass mark | Included in the 6 min | Automatic |
+| **Total (5 interviews)** | **30 min** | **15 min (50% saved)** |
+
+**Method:** One team member timed tagging each transcript by hand, then timed reviewing and correcting the app's tags. TODO: number of transcripts timed, their length, and who did the timing.
+
+## Responsible AI
+
+- **Data used:** interview transcripts, participant nicknames, and the founder's assumption. Voice audio is held in memory only during Gnani transcription and then discarded. The sample data is made up.
+- **Consent:** participants must tick consent before an interview. The notice states that an AI interviews them, that Gnani processes audio, that Gemini processes text, and that the edited transcript is shared with the founder.
+- **Privacy:** recipient emails stay in the browser and are never stored or sent to Gemini. Participants cannot read other transcripts, tags, the assumption, the pass mark or the verdict (Firestore rules, `security_spec.md`, rules tests).
+- **Known limitations:**
+  - Tags are AI suggestions and can be wrong, especially for sarcasm, mixed languages or very short answers.
+  - Small samples (for example 5 interviews) cannot prove demand, only show whether evidence exists.
+  - Voice transcription can mishear accents or noisy audio. Participants can edit their transcript, but they may not catch every error.
+  - Free-tier limits may pause AI or voice features. Voice falls back to typed answers.
+- **Bias:** the AI may judge language style rather than substance, and speech recognition may work better for some accents. Hinglish is handled but is not guaranteed equal in accuracy to English. `TODO: add what you observed in testing.`
+- **Failure cases and mitigations:**
+  - Invented or altered quote → rejected in code and logged.
+  - Leading interview question → answers to it are tagged Discounted.
+  - Rate limit or provider error → clear message and retry. Voice falls back to text without losing answers.
+  - Duplicate submissions → blocked by submission IDs and a per-link response cap.
+- **Not for:** hiring decisions, or any decision about individuals. It is meant only for judging a business assumption.
+- **Secrets:** API keys are server-side environment variables. Do not commit `.env`. The Firebase web config in `firebase-applet-config.json` holds public client identifiers, which are not server secrets. Access is controlled by Firestore rules and authorised domains.
 
 ---
 
