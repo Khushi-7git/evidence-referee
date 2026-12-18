@@ -1,0 +1,6 @@
+{
+  "name": "Evidence Referee",
+  "description": "Verify whether customer interview transcripts support a founder's assumption using exact verbatim quotes, evidence tagging, and audited founder overrides.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

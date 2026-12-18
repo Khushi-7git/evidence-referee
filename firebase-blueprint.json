@@ -1,0 +1,260 @@
+{
+  "entities": {
+    "Study": {
+      "title": "Study",
+      "description": "Founder-private voice interview study holding the hypothesis assumption, pass mark, response limit, and questions. Strictly unreadable by participants.",
+      "type": "object",
+      "properties": {
+        "linkId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique token matching the public InterviewLink document."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning founder."
+        },
+        "studyTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140,
+          "description": "Study display title."
+        },
+        "assumption": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 500,
+          "description": "Founder assumption being tested (never exposed to participants)."
+        },
+        "passMark": {
+          "type": "object",
+          "description": "Pass mark object with requiredSupporters and targetInterviews (never exposed to participants)."
+        },
+        "consentNotice": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2000,
+          "description": "Consent notice shown to participants."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Up to 5 neutral interview questions."
+        },
+        "maxResponses": {
+          "type": "integer",
+          "description": "Maximum allowed participant responses (1 to 100)."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether the study link is currently accepting submissions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "linkId",
+        "ownerId",
+        "studyTitle",
+        "assumption",
+        "passMark",
+        "consentNotice",
+        "questions",
+        "maxResponses",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InterviewLink": {
+      "title": "InterviewLink",
+      "description": "Public participant-facing interview prompt containing only title, consent notice, up to 5 neutral questions, active flag, and response counters (never assumption, pass mark, tags, transcripts, or verdict).",
+      "type": "object",
+      "properties": {
+        "linkId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique shareable interview token."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the founder who owns this link."
+        },
+        "studyTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140,
+          "description": "Participant-facing neutral topic title for the interview."
+        },
+        "consentNotice": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2000,
+          "description": "Consent notice shown and agreed to before any question is asked."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Up to 5 fixed neutral questions asked sequentially."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether the link currently accepts new participant submissions."
+        },
+        "maxResponses": {
+          "type": "integer",
+          "description": "Maximum allowed responses per link (1 to 100)."
+        },
+        "responseCount": {
+          "type": "integer",
+          "description": "Current count of submitted responses (0 to maxResponses)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "linkId",
+        "ownerId",
+        "studyTitle",
+        "consentNotice",
+        "questions",
+        "isActive",
+        "maxResponses",
+        "responseCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InterviewSubmission": {
+      "title": "InterviewSubmission",
+      "description": "Participant-confirmed editable transcript and post-submit Gemini evidence tags saved for the founder. Strictly unreadable by participants or non-owners.",
+      "type": "object",
+      "properties": {
+        "submissionId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "linkId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "consentAccepted": {
+          "type": "boolean"
+        },
+        "consentAcceptedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64
+        },
+        "transcript": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30000
+        },
+        "qaTurns": {
+          "type": "array"
+        },
+        "followUpCount": {
+          "type": "integer"
+        },
+        "findings": {
+          "type": "array",
+          "description": "Verified quotes and tags extracted from participant answers only (empty on initial create; populated on Processing -> Ready for review)."
+        },
+        "rejectedFindings": {
+          "type": "array",
+          "description": "Quotes rejected because they did not appear word-for-word in participant answers."
+        },
+        "aiUsage": {
+          "type": "object",
+          "description": "Optional token usage telemetry from post-submit Gemini tagging."
+        },
+        "processingError": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "importedToLedger": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Processing", "Ready for review", "Failed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "submissionId",
+        "linkId",
+        "ownerId",
+        "participantName",
+        "consentAccepted",
+        "consentAcceptedAt",
+        "transcript",
+        "qaTurns",
+        "followUpCount",
+        "findings",
+        "rejectedFindings",
+        "importedToLedger",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/studies/{linkId}": {
+      "schema": { "$ref": "#/entities/Study" },
+      "description": "Founder-only study configuration storing assumption and passMark privately."
+    },
+    "/interviewLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/InterviewLink" },
+      "description": "Public participant-facing interview prompt and response counter."
+    },
+    "/interviewLinks/{linkId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/InterviewSubmission" },
+      "description": "Participant interview transcripts and evidence tags readable/updatable/deletable strictly by the owning founder."
+    }
+  }
+}

@@ -1,0 +1,463 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedFounder() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function linkResponseCount(data) {
+      return ('responseCount' in data && data.responseCount is int) ? data.responseCount : 0;
+    }
+
+    function linkMaxResponses(data) {
+      return ('maxResponses' in data && data.maxResponses is int) ? data.maxResponses : 20;
+    }
+
+    function hasLinkCounters(data) {
+      return ('responseCount' in data && data.responseCount is int)
+        && ('maxResponses' in data && data.maxResponses is int);
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUid(uid) {
+      return uid is string && uid.size() >= 1 && uid.size() <= 128 && uid.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPassMark(pm) {
+      return pm is map
+        && pm.keys().hasAll(['requiredSupporters', 'targetInterviews'])
+        && pm.keys().hasOnly(['requiredSupporters', 'targetInterviews'])
+        && pm.requiredSupporters is int
+        && pm.targetInterviews is int
+        && pm.requiredSupporters >= 1
+        && pm.requiredSupporters <= 50
+        && pm.targetInterviews >= pm.requiredSupporters
+        && pm.targetInterviews <= 100;
+    }
+
+    function isValidStudy(data) {
+      return data.keys().hasAll([
+          'linkId',
+          'ownerId',
+          'studyTitle',
+          'assumption',
+          'passMark',
+          'consentNotice',
+          'questions',
+          'maxResponses',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'linkId',
+          'ownerId',
+          'studyTitle',
+          'assumption',
+          'passMark',
+          'consentNotice',
+          'questions',
+          'maxResponses',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.linkId)
+        && isValidUid(data.ownerId)
+        && data.studyTitle is string
+        && data.studyTitle.size() >= 2
+        && data.studyTitle.size() <= 140
+        && data.assumption is string
+        && data.assumption.size() >= 3
+        && data.assumption.size() <= 500
+        && isValidPassMark(data.passMark)
+        && data.consentNotice is string
+        && data.consentNotice.size() >= 10
+        && data.consentNotice.size() <= 2000
+        && data.questions is list
+        && data.questions.size() >= 1
+        && data.questions.size() <= 5
+        && data.questions[0] is string
+        && data.questions[0].size() >= 3
+        && data.questions[0].size() <= 500
+        && data.maxResponses is int
+        && data.maxResponses >= 1
+        && data.maxResponses <= 100
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInterviewLink(data) {
+      return data.keys().hasAll([
+          'linkId',
+          'ownerId',
+          'studyTitle',
+          'consentNotice',
+          'questions',
+          'isActive',
+          'maxResponses',
+          'responseCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'linkId',
+          'ownerId',
+          'studyTitle',
+          'consentNotice',
+          'questions',
+          'isActive',
+          'maxResponses',
+          'responseCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.linkId)
+        && isValidUid(data.ownerId)
+        && data.studyTitle is string
+        && data.studyTitle.size() >= 2
+        && data.studyTitle.size() <= 140
+        && data.consentNotice is string
+        && data.consentNotice.size() >= 10
+        && data.consentNotice.size() <= 2000
+        && data.questions is list
+        && data.questions.size() >= 1
+        && data.questions.size() <= 5
+        && data.questions[0] is string
+        && data.questions[0].size() >= 3
+        && data.questions[0].size() <= 500
+        && data.isActive is bool
+        && data.maxResponses is int
+        && data.maxResponses >= 1
+        && data.maxResponses <= 100
+        && data.responseCount is int
+        && data.responseCount >= 0
+        && data.responseCount <= data.maxResponses
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmissionCreate(data, pathLinkId, pathSubmissionId) {
+      return data.keys().hasAll([
+          'submissionId',
+          'linkId',
+          'ownerId',
+          'participantName',
+          'consentAccepted',
+          'consentAcceptedAt',
+          'transcript',
+          'qaTurns',
+          'followUpCount',
+          'findings',
+          'rejectedFindings',
+          'importedToLedger',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'submissionId',
+          'linkId',
+          'ownerId',
+          'participantName',
+          'consentAccepted',
+          'consentAcceptedAt',
+          'transcript',
+          'qaTurns',
+          'followUpCount',
+          'findings',
+          'rejectedFindings',
+          'importedToLedger',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.submissionId)
+        && data.submissionId == pathSubmissionId
+        && isValidId(data.linkId)
+        && data.linkId == pathLinkId
+        && isValidUid(data.ownerId)
+        && data.participantName is string
+        && data.participantName.size() >= 1
+        && data.participantName.size() <= 100
+        && data.consentAccepted is bool
+        && data.consentAccepted == true
+        && data.consentAcceptedAt is string
+        && data.consentAcceptedAt.size() >= 10
+        && data.consentAcceptedAt.size() <= 64
+        && data.transcript is string
+        && data.transcript.size() >= 1
+        && data.transcript.size() <= 30000
+        && data.qaTurns is list
+        && data.qaTurns.size() >= 1
+        && data.qaTurns.size() <= 10
+        && data.qaTurns[0] is map
+        && data.followUpCount is int
+        && data.followUpCount >= 0
+        && data.followUpCount <= 5
+        && data.findings is list
+        && data.findings.size() == 0
+        && data.rejectedFindings is list
+        && data.rejectedFindings.size() == 0
+        && data.importedToLedger is bool
+        && data.importedToLedger == false
+        && data.status is string
+        && data.status == 'Processing'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmissionFounderUpdate(data, prev) {
+      return data.keys().hasAll([
+          'submissionId',
+          'linkId',
+          'ownerId',
+          'participantName',
+          'consentAccepted',
+          'consentAcceptedAt',
+          'transcript',
+          'qaTurns',
+          'followUpCount',
+          'findings',
+          'rejectedFindings',
+          'importedToLedger',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'submissionId',
+          'linkId',
+          'ownerId',
+          'participantName',
+          'consentAccepted',
+          'consentAcceptedAt',
+          'transcript',
+          'qaTurns',
+          'followUpCount',
+          'findings',
+          'rejectedFindings',
+          'aiUsage',
+          'processingError',
+          'importedToLedger',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.submissionId == prev.submissionId
+        && data.linkId == prev.linkId
+        && data.ownerId == prev.ownerId
+        && data.participantName == prev.participantName
+        && data.consentAccepted == prev.consentAccepted
+        && data.consentAcceptedAt == prev.consentAcceptedAt
+        && data.transcript == prev.transcript
+        && data.qaTurns == prev.qaTurns
+        && data.followUpCount == prev.followUpCount
+        && data.createdAt == prev.createdAt
+        && data.updatedAt == request.time
+        && data.findings is list
+        && data.findings.size() <= 20
+        && data.rejectedFindings is list
+        && data.rejectedFindings.size() <= 20
+        && data.importedToLedger is bool
+        && data.status is string
+        && (data.status == 'Processing' || data.status == 'Ready for review' || data.status == 'Failed')
+        && (!('processingError' in data) || (data.processingError is string && data.processingError.size() <= 500))
+        && (!('aiUsage' in data) || data.aiUsage is map);
+    }
+
+    // Strictly founder-only private studies (holds assumption and passMark)
+    match /studies/{linkId} {
+      allow get: if isVerifiedFounder()
+        && isValidId(linkId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedFounder()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedFounder()
+        && isValidId(linkId)
+        && isValidStudy(incoming())
+        && incoming().linkId == linkId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedFounder()
+        && isValidId(linkId)
+        && isValidStudy(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().linkId == existing().linkId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studyTitle',
+          'assumption',
+          'passMark',
+          'consentNotice',
+          'questions',
+          'maxResponses',
+          'isActive',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedFounder()
+        && isValidId(linkId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /interviewLinks/{linkId} {
+      // Single-document lookup for active invite links (never stores assumption, passMark, tags, transcripts, or verdict)
+      allow get: if isValidId(linkId) && (
+        existing().isActive == true
+        || (isVerifiedFounder() && existing().ownerId == request.auth.uid)
+      );
+
+      // Only the verified owning founder can list their own links
+      allow list: if isVerifiedFounder() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedFounder()
+        && isValidId(linkId)
+        && isValidInterviewLink(incoming())
+        && incoming().linkId == linkId
+        && incoming().ownerId == request.auth.uid
+        && incoming().responseCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(linkId)
+        && isValidInterviewLink(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().linkId == existing().linkId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedFounder()
+            && existing().ownerId == request.auth.uid
+            && (
+              (
+                hasLinkCounters(existing())
+                && incoming().responseCount == existing().responseCount
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'studyTitle',
+                  'consentNotice',
+                  'questions',
+                  'isActive',
+                  'maxResponses',
+                  'updatedAt'
+                ])
+              )
+              || (
+                !hasLinkCounters(existing())
+                && incoming().responseCount == linkResponseCount(existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'studyTitle',
+                  'consentNotice',
+                  'questions',
+                  'isActive',
+                  'maxResponses',
+                  'responseCount',
+                  'updatedAt'
+                ])
+              )
+            )
+          )
+          || (
+            existing().isActive == true
+            && linkResponseCount(existing()) < linkMaxResponses(existing())
+            && incoming().responseCount == linkResponseCount(existing()) + 1
+            && (
+              (
+                hasLinkCounters(existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'responseCount',
+                  'updatedAt'
+                ])
+              )
+              || (
+                !hasLinkCounters(existing())
+                && incoming().maxResponses == linkMaxResponses(existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'responseCount',
+                  'maxResponses',
+                  'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedFounder()
+        && isValidId(linkId)
+        && existing().ownerId == request.auth.uid;
+
+      match /submissions/{submissionId} {
+        // Strict founder-only read, list, update, delete: participants cannot inspect other transcripts, tags, or verdicts
+        allow get: if isVerifiedFounder()
+          && isValidId(linkId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/interviewLinks/$(linkId)).data.ownerId == request.auth.uid;
+
+        allow list: if isVerifiedFounder()
+          && resource.data.ownerId == request.auth.uid;
+
+        // Atomic submission creation enforced within responseCount < maxResponses limit
+        allow create: if isValidId(linkId)
+          && isValidId(submissionId)
+          && isValidSubmissionCreate(incoming(), linkId, submissionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/interviewLinks/$(linkId))
+          && get(/databases/$(database)/documents/interviewLinks/$(linkId)).data.isActive == true
+          && linkResponseCount(get(/databases/$(database)/documents/interviewLinks/$(linkId)).data) < linkMaxResponses(get(/databases/$(database)/documents/interviewLinks/$(linkId)).data)
+          && getAfter(/databases/$(database)/documents/interviewLinks/$(linkId)).data.responseCount == linkResponseCount(get(/databases/$(database)/documents/interviewLinks/$(linkId)).data) + 1
+          && incoming().ownerId == get(/databases/$(database)/documents/interviewLinks/$(linkId)).data.ownerId;
+
+        allow update: if isVerifiedFounder()
+          && isValidId(linkId)
+          && isValidId(submissionId)
+          && isValidSubmissionFounderUpdate(incoming(), existing())
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/interviewLinks/$(linkId)).data.ownerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'findings',
+            'rejectedFindings',
+            'aiUsage',
+            'processingError',
+            'importedToLedger',
+            'status',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedFounder()
+          && isValidId(linkId)
+          && isValidId(submissionId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/interviewLinks/$(linkId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}
