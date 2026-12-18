@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ClipboardCheck, ShieldAlert } from 'lucide-react';
+import { AlertCircle, ClipboardCheck, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
 import { AccuracyCheckView } from './components/AccuracyCheckView';
 import { AssumptionSetupCard } from './components/AssumptionSetupCard';
 import { ChangeLogView } from './components/ChangeLogView';
@@ -15,8 +15,28 @@ import { TranscriptComposerCard } from './components/TranscriptComposerCard';
 import { TranscriptInspectorView } from './components/TranscriptInspectorView';
 import { VerdictBanner } from './components/VerdictBanner';
 import { VerdictScreenView, type FollowUpQuestion } from './components/VerdictScreenView';
-import { subscribeAuthState } from './lib/firebase';
-import { parseInterviewRoute } from './lib/interview';
+import {
+  deleteSubmissionFromFirestore,
+  getFounderIdToken,
+  markSubmissionImportedInFirestore,
+  subscribeAuthState,
+  subscribeFounderInterviewLinks,
+  subscribeFounderStudies,
+  subscribeLinkSubmissions,
+  updateSubmissionFindingsInFirestore,
+  updateSubmissionProcessingResultInFirestore,
+} from './lib/firebase';
+import {
+  MAX_FIXED_QUESTIONS,
+  mergeLiveSubmissionsIntoTranscripts,
+  MISSING_ASSUMPTION_ERROR,
+  parseInterviewRoute,
+  shouldAutoProcessSubmission,
+  submissionToInterviewTranscript,
+  type InterviewLinkRecord,
+  type InterviewSubmissionRecord,
+  type StudyRecord,
+} from './lib/interview';
 import { buildCachedSampleSession } from './lib/samples';
 import {
   acceptFindingTag,
@@ -131,7 +151,24 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
   const [liveRunError, setLiveRunError] = useState<FormattedApiError | null>(null);
   const [liveRunResumeIndex, setLiveRunResumeIndex] = useState(0);
 
+  const [studies, setStudies] = useState<StudyRecord[]>([]);
+  const [studiesLoaded, setStudiesLoaded] = useState(false);
+  const [links, setLinks] = useState<InterviewLinkRecord[]>([]);
+  const [selectedLinkId, setSelectedLinkId] = useState<string>('');
+  const [submissions, setSubmissions] = useState<InterviewSubmissionRecord[]>([]);
+  const [liveFirestoreError, setLiveFirestoreError] = useState<string | null>(null);
+  const [liveResponseError, setLiveResponseError] = useState<string | null>(null);
+
   const intervieweeInputRef = useRef<HTMLInputElement | null>(null);
+  const processingInFlightRef = useRef<Set<string>>(new Set());
+  const autoAttemptedRef = useRef<Set<string>>(new Set());
+  const dismissedSubmissionIdsRef = useRef<Set<string>>(new Set());
+  const prevLinkCountsRef = useRef<Map<string, number>>(new Map());
+  const stateAssumptionRef = useRef(state.assumption);
+
+  useEffect(() => {
+    stateAssumptionRef.current = state.assumption;
+  }, [state.assumption]);
 
   useEffect(() => {
     const unsubscribe = subscribeAuthState(({ authReady: ready, user }) => {
@@ -140,6 +177,405 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
     });
     return unsubscribe;
   }, []);
+
+  const activeLink = useMemo(
+    () => links.find((l) => l.linkId === selectedLinkId) ?? null,
+    [links, selectedLinkId],
+  );
+
+  const activeStudy = useMemo(
+    () => studies.find((s) => s.linkId === selectedLinkId) ?? null,
+    [studies, selectedLinkId],
+  );
+
+  // Subscribe to founder studies & links whenever verified founder is signed in (regardless of active tab)
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || firebaseUser.emailVerified !== true) {
+      setStudies([]);
+      setStudiesLoaded(false);
+      setLinks([]);
+      setSubmissions([]);
+      setSelectedLinkId('');
+      setLiveFirestoreError(null);
+      setLiveResponseError(null);
+      autoAttemptedRef.current.clear();
+      prevLinkCountsRef.current.clear();
+      return;
+    }
+
+    setStudiesLoaded(false);
+
+    const unsubStudies = subscribeFounderStudies(
+      firebaseUser.uid,
+      (nextStudies) => {
+        setStudies(nextStudies);
+        setStudiesLoaded(true);
+      },
+      (err) => {
+        setLiveFirestoreError(err.message);
+        setStudiesLoaded(true);
+      },
+    );
+
+    const unsubLinks = subscribeFounderInterviewLinks(
+      firebaseUser.uid,
+      (nextLinks) => {
+        setLinks(nextLinks);
+        setLiveFirestoreError(null);
+
+        // If any study link receives a brand-new response count increase, follow it automatically
+        let newlySubmittedLinkId = '';
+        for (const item of nextLinks) {
+          const prevCount = prevLinkCountsRef.current.get(item.linkId);
+          if (typeof prevCount === 'number' && item.responseCount > prevCount) {
+            newlySubmittedLinkId = item.linkId;
+          }
+          prevLinkCountsRef.current.set(item.linkId, item.responseCount);
+        }
+
+        setSelectedLinkId((prev) => {
+          if (newlySubmittedLinkId) return newlySubmittedLinkId;
+          if (prev && nextLinks.some((item) => item.linkId === prev)) {
+            return prev;
+          }
+          return nextLinks[0]?.linkId ?? '';
+        });
+      },
+      (err) => {
+        setLiveFirestoreError(err.message);
+      },
+    );
+
+    return () => {
+      unsubStudies();
+      unsubLinks();
+    };
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
+
+  // Subscribe to live submissions for the active study link (single bounded listener)
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || firebaseUser.emailVerified !== true || !activeLink?.linkId) {
+      setSubmissions([]);
+      return;
+    }
+
+    const unsubscribe = subscribeLinkSubmissions(
+      activeLink.linkId,
+      firebaseUser.uid,
+      (nextSubs) => {
+        setSubmissions(nextSubs);
+      },
+      (err) => {
+        setLiveFirestoreError(err.message);
+      },
+    );
+
+    return unsubscribe;
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, activeLink?.linkId]);
+
+  // Register active study metadata with server runtime for participant TTS & async post-submit analysis
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || firebaseUser.emailVerified !== true || !activeLink?.linkId || !studiesLoaded) {
+      return;
+    }
+    const effectiveAssumption = (activeStudy?.assumption || stateAssumptionRef.current).trim();
+    if (!effectiveAssumption) return;
+
+    void (async () => {
+      const idToken = await getFounderIdToken();
+      if (!idToken) return;
+      await fetch(`/api/studies/${encodeURIComponent(activeLink.linkId)}/prepare-tts`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          questions: activeLink.questions.slice(0, MAX_FIXED_QUESTIONS),
+          assumption: effectiveAssumption,
+          maxResponses: activeLink.maxResponses,
+        }),
+      }).catch(() => {});
+    })();
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, activeLink?.linkId, studiesLoaded, activeStudy?.assumption]);
+
+  async function processSingleSubmission(
+    sub: InterviewSubmissionRecord,
+    forceRetry = false,
+    assumptionOverride?: string,
+  ): Promise<InterviewSubmissionRecord | null> {
+    const studyForSub = studies.find((s) => s.linkId === sub.linkId) ?? activeStudy;
+    const effectiveAssumption = (
+      assumptionOverride?.trim() ||
+      studyForSub?.assumption ||
+      stateAssumptionRef.current
+    ).trim();
+
+    if (!effectiveAssumption) {
+      if (!forceRetry && !studiesLoaded) {
+        return null;
+      }
+      setLiveResponseError(MISSING_ASSUMPTION_ERROR);
+      await updateSubmissionProcessingResultInFirestore({
+        linkId: sub.linkId,
+        submissionId: sub.submissionId,
+        status: 'Failed',
+        findings: [],
+        rejectedFindings: [],
+        processingError: MISSING_ASSUMPTION_ERROR,
+      }).catch((err) => {
+        setLiveResponseError(
+          err instanceof Error ? err.message : 'Could not update response status in Firestore.',
+        );
+      });
+      return null;
+    }
+
+    if (processingInFlightRef.current.has(sub.submissionId)) {
+      return null;
+    }
+    processingInFlightRef.current.add(sub.submissionId);
+    setLiveResponseError(null);
+
+    try {
+      if (forceRetry) {
+        await updateSubmissionProcessingResultInFirestore({
+          linkId: sub.linkId,
+          submissionId: sub.submissionId,
+          status: 'Processing',
+          findings: [],
+          rejectedFindings: [],
+        });
+      }
+
+      const callProcessApi = async (token: string) =>
+        fetch(`/api/interview/${encodeURIComponent(sub.linkId)}/process-submission`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            submissionId: sub.submissionId,
+            assumption: effectiveAssumption,
+            participantName: sub.participantName,
+            transcript: sub.transcript,
+            qaTurns: sub.qaTurns,
+            forceRetry,
+          }),
+        });
+
+      let idToken = await getFounderIdToken(false);
+      if (!idToken) {
+        throw new Error('Sign in with Google to process submissions.');
+      }
+
+      let resp = await callProcessApi(idToken);
+      if (resp.status === 401) {
+        idToken = await getFounderIdToken(true);
+        if (idToken) {
+          resp = await callProcessApi(idToken);
+        }
+      }
+
+      const payload = (await resp.json().catch(() => ({}))) as {
+        status?: 'Ready for review' | 'Failed';
+        verified?: RawGeminiFinding[];
+        rejected?: Array<RawGeminiFinding & { rejectionReason: string }>;
+        usage?: AiUsageStats;
+        error?: string;
+      };
+
+      if (!resp.ok || payload.status === 'Failed') {
+        await updateSubmissionProcessingResultInFirestore({
+          linkId: sub.linkId,
+          submissionId: sub.submissionId,
+          status: 'Failed',
+          findings: [],
+          rejectedFindings: [],
+          processingError: payload.error || 'Could not tag response automatically. Click Retry.',
+        });
+        return null;
+      }
+
+      const safeName = sub.participantName.trim() || 'Participant';
+      const findings: EvidenceFinding[] = (payload.verified ?? []).map((item, idx) => ({
+        id: `${sub.submissionId}_f${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        transcriptId: sub.submissionId,
+        intervieweeName: safeName,
+        question: item.question,
+        quote: item.quote,
+        tag: item.tag,
+        originalTag: item.tag,
+        reason: item.reason,
+        reviewStatus: 'pending',
+      }));
+
+      const rejectedFindings: RejectedFinding[] = (payload.rejected ?? []).map((item, idx) => ({
+        id: `${sub.submissionId}_r${idx}`,
+        question: item.question,
+        quote: item.quote,
+        tag: item.tag,
+        reason: item.reason,
+        rejectionReason: item.rejectionReason,
+      }));
+
+      await updateSubmissionProcessingResultInFirestore({
+        linkId: sub.linkId,
+        submissionId: sub.submissionId,
+        status: 'Ready for review',
+        findings,
+        rejectedFindings,
+        aiUsage: payload.usage,
+      });
+
+      return {
+        ...sub,
+        participantName: safeName,
+        status: 'Ready for review',
+        findings,
+        rejectedFindings,
+        aiUsage: payload.usage,
+        processingError: undefined,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Tagging failed. Click Retry.';
+      setLiveResponseError(msg);
+      await updateSubmissionProcessingResultInFirestore({
+        linkId: sub.linkId,
+        submissionId: sub.submissionId,
+        status: 'Failed',
+        findings: [],
+        rejectedFindings: [],
+        processingError: msg,
+      }).catch(() => {});
+      return null;
+    } finally {
+      processingInFlightRef.current.delete(sub.submissionId);
+    }
+  }
+
+  // Automatically tag incoming live submissions on ANY tab once studies finish loading
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || firebaseUser.emailVerified !== true || !studiesLoaded) {
+      return;
+    }
+    const effectiveAssumption = (activeStudy?.assumption || state.assumption).trim();
+    const hasEffectiveAssumption = effectiveAssumption.length > 0;
+
+    for (const sub of submissions) {
+      const attemptKey = `${sub.submissionId}:${sub.status}:${hasEffectiveAssumption ? 'withA' : 'noA'}`;
+      const action = shouldAutoProcessSubmission({
+        status: sub.status,
+        processingError: sub.processingError,
+        studiesLoaded,
+        hasEffectiveAssumption,
+        alreadyInFlight: processingInFlightRef.current.has(sub.submissionId),
+        alreadyAttempted: autoAttemptedRef.current.has(attemptKey),
+      });
+      if (action === 'process' || action === 'mark_missing_assumption') {
+        autoAttemptedRef.current.add(attemptKey);
+        void processSingleSubmission(sub, action === 'process' && sub.status === 'Failed');
+      }
+    }
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, studiesLoaded, submissions, activeStudy?.assumption, state.assumption]);
+
+  // Automatically sync Ready-for-review live submissions into the main founder dashboard with exact name and details
+  useEffect(() => {
+    if (submissions.length === 0) return;
+
+    const readySubs = submissions.filter((s) => s.status === 'Ready for review');
+    if (readySubs.length === 0) return;
+
+    setState((prev) => {
+      const merged = mergeLiveSubmissionsIntoTranscripts({
+        existing: prev.transcripts,
+        readySubmissions: readySubs,
+        isSampleCached: prev.isSampleCached,
+        dismissedIds: dismissedSubmissionIdsRef.current,
+      });
+
+      if (!merged.didChange) {
+        return prev;
+      }
+
+      const shouldAdoptStudy =
+        (merged.replacedSample || prev.transcripts.length === 0 || !prev.assumption.trim()) &&
+        Boolean(activeStudy?.assumption?.trim());
+
+      return {
+        ...prev,
+        assumption: shouldAdoptStudy && activeStudy ? activeStudy.assumption : prev.assumption,
+        passMark: shouldAdoptStudy && activeStudy ? activeStudy.passMark : prev.passMark,
+        transcripts: merged.transcripts,
+        isSampleCached: merged.replacedSample ? false : prev.isSampleCached,
+      };
+    });
+  }, [submissions, activeStudy]);
+
+  async function handleSyncSubmissionToLedger(
+    sub: InterviewSubmissionRecord,
+    assumptionOverride?: string,
+  ): Promise<boolean> {
+    dismissedSubmissionIdsRef.current.delete(sub.submissionId);
+    let targetSub: InterviewSubmissionRecord | null = sub;
+
+    if (sub.status !== 'Ready for review') {
+      targetSub = await processSingleSubmission(sub, true, assumptionOverride);
+      if (!targetSub) {
+        return false;
+      }
+    }
+
+    const studyForSub = studies.find((s) => s.linkId === targetSub.linkId) ?? activeStudy;
+    const effectiveAssumption = (
+      assumptionOverride?.trim() ||
+      studyForSub?.assumption ||
+      stateAssumptionRef.current
+    ).trim();
+
+    const converted = submissionToInterviewTranscript(targetSub);
+
+    setState((prev) => {
+      const merged = mergeLiveSubmissionsIntoTranscripts({
+        existing: prev.transcripts,
+        readySubmissions: [targetSub!],
+        isSampleCached: prev.isSampleCached,
+      });
+      const shouldAdoptStudy =
+        (merged.replacedSample || prev.transcripts.length === 0 || !prev.assumption.trim()) &&
+        Boolean(effectiveAssumption);
+      return {
+        ...prev,
+        assumption: shouldAdoptStudy ? effectiveAssumption : prev.assumption,
+        passMark:
+          shouldAdoptStudy && studyForSub?.passMark ? studyForSub.passMark : prev.passMark,
+        transcripts: merged.transcripts,
+        isSampleCached: false,
+      };
+    });
+
+    if (!targetSub.importedToLedger) {
+      await markSubmissionImportedInFirestore(targetSub.linkId, targetSub.submissionId).catch(
+        () => {},
+      );
+    }
+
+    setSelectedTranscriptId(converted.id);
+    setTagFilter('All');
+    setActiveTab('ledger');
+    return true;
+  }
+
+  async function handleDeleteLiveSubmission(sub: InterviewSubmissionRecord): Promise<void> {
+    await deleteSubmissionFromFirestore(sub.linkId, sub.submissionId);
+    dismissedSubmissionIdsRef.current.add(sub.submissionId);
+    setState((prev) => ({
+      ...prev,
+      transcripts: prev.transcripts.filter((t) => t.id !== sub.submissionId),
+    }));
+    setSelectedTranscriptId((prev) => (prev === sub.submissionId ? 'all' : prev));
+  }
 
   useEffect(() => {
     try {
@@ -395,7 +831,21 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
   async function handleAnalyzeTranscript(
     intervieweeName: string,
     transcriptText: string,
+    assumptionOverride?: string,
+    passMarkOverride?: PassMark,
   ): Promise<boolean> {
+    const effectiveAssumption = (assumptionOverride?.trim() || state.assumption.trim());
+    if (!effectiveAssumption) {
+      setServerError(
+        formatApiError(
+          400,
+          'Enter a founder assumption before analyzing a transcript.',
+          `analyzing ${intervieweeName}`,
+        ),
+      );
+      return false;
+    }
+
     setIsAnalyzing(true);
     setServerError(null);
     setLastRejectionNotice(null);
@@ -405,7 +855,7 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          assumption: state.assumption,
+          assumption: effectiveAssumption,
           intervieweeName,
           transcript: transcriptText,
         }),
@@ -468,11 +918,16 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
         aiUsage,
       };
 
-      setState((prev) => ({
-        ...prev,
-        transcripts: [newTranscript, ...prev.transcripts],
-        isSampleCached: false,
-      }));
+      setState((prev) => {
+        const shouldAdoptAssumption = prev.transcripts.length === 0 && !prev.assumption.trim();
+        return {
+          ...prev,
+          assumption: shouldAdoptAssumption ? effectiveAssumption : prev.assumption,
+          passMark: shouldAdoptAssumption && passMarkOverride ? passMarkOverride : prev.passMark,
+          transcripts: [newTranscript, ...prev.transcripts],
+          isSampleCached: false,
+        };
+      });
       setSelectedTranscriptId(transcriptId);
       setActiveTab('ledger');
 
@@ -500,16 +955,24 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
   }
 
   function handleAcceptTag(transcriptId: string, findingId: string) {
+    const matchedSub = submissions.find((s) => s.submissionId === transcriptId);
     setState((prev) => ({
       ...prev,
-      transcripts: prev.transcripts.map((t) =>
-        t.id !== transcriptId
-          ? t
-          : {
-              ...t,
-              findings: t.findings.map((f) => (f.id === findingId ? acceptFindingTag(f) : f)),
-            },
-      ),
+      transcripts: prev.transcripts.map((t) => {
+        if (t.id !== transcriptId) return t;
+        const nextFindings = t.findings.map((f) => (f.id === findingId ? acceptFindingTag(f) : f));
+        if (matchedSub) {
+          void updateSubmissionFindingsInFirestore({
+            linkId: matchedSub.linkId,
+            submissionId: matchedSub.submissionId,
+            findings: nextFindings,
+          }).catch(() => {});
+        }
+        return {
+          ...t,
+          findings: nextFindings,
+        };
+      }),
     }));
   }
 
@@ -530,18 +993,26 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
       return { ok: false, error: result.error };
     }
 
+    const matchedSub = submissions.find((s) => s.submissionId === transcriptId);
     setState((prev) => ({
       ...prev,
-      transcripts: prev.transcripts.map((t) =>
-        t.id !== transcriptId
-          ? t
-          : {
-              ...t,
-              findings: t.findings.map((f) =>
-                f.id === findingId ? result.updatedFinding : f,
-              ),
-            },
-      ),
+      transcripts: prev.transcripts.map((t) => {
+        if (t.id !== transcriptId) return t;
+        const nextFindings = t.findings.map((f) =>
+          f.id === findingId ? result.updatedFinding : f,
+        );
+        if (matchedSub) {
+          void updateSubmissionFindingsInFirestore({
+            linkId: matchedSub.linkId,
+            submissionId: matchedSub.submissionId,
+            findings: nextFindings,
+          }).catch(() => {});
+        }
+        return {
+          ...t,
+          findings: nextFindings,
+        };
+      }),
       changeLog: [result.logEntry, ...prev.changeLog],
     }));
 
@@ -682,6 +1153,75 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
               )}
             </div>
 
+            {activeTab !== 'share' && submissions.some((s) => s.status === 'Processing') && (
+              <div
+                role="status"
+                className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-blue-700 shrink-0" aria-hidden="true" />
+                  <span>
+                    Analyzing live interview from{' '}
+                    <strong>
+                      {submissions
+                        .filter((s) => s.status === 'Processing')
+                        .map((s) => s.participantName)
+                        .join(', ')}
+                    </strong>
+                    ... Findings will appear here automatically.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('share')}
+                  className="font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  View live responses
+                </button>
+              </div>
+            )}
+
+            {activeTab !== 'share' && submissions.some((s) => s.status === 'Failed') && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-700 shrink-0" aria-hidden="true" />
+                  <span>
+                    Live interview analysis failed for{' '}
+                    <strong>
+                      {submissions
+                        .filter((s) => s.status === 'Failed')
+                        .map((s) => s.participantName)
+                        .join(', ')}
+                    </strong>
+                    .
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const failed = submissions.find((s) => s.status === 'Failed');
+                      if (failed) void processSingleSubmission(failed, true);
+                    }}
+                    className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>Retry</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('share')}
+                    className="font-semibold underline cursor-pointer"
+                  >
+                    Open Share Link
+                  </button>
+                </div>
+              </div>
+            )}
+
             {lastRejectionNotice && (
               <div
                 role="status"
@@ -792,7 +1332,20 @@ function FounderWorkspace({ onOpenParticipantRoute }: FounderWorkspaceProps) {
                 user={firebaseUser}
                 assumption={state.assumption}
                 passMark={state.passMark}
-                onImportSubmission={handleAnalyzeTranscript}
+                studies={studies}
+                links={links}
+                selectedLinkId={selectedLinkId}
+                onSelectLinkId={setSelectedLinkId}
+                submissions={submissions}
+                syncedTranscriptIds={state.transcripts.map((t) => t.id)}
+                firestoreError={liveFirestoreError}
+                onClearFirestoreError={() => setLiveFirestoreError(null)}
+                responseError={liveResponseError}
+                onProcessSubmission={(sub, forceRetry, assumptionOverride) =>
+                  processSingleSubmission(sub, forceRetry, assumptionOverride)
+                }
+                onSyncSubmissionToLedger={handleSyncSubmissionToLedger}
+                onDeleteSubmission={handleDeleteLiveSubmission}
                 isImportingTranscript={isAnalyzing || isRunningLive}
                 importError={serverError}
                 onOpenParticipantRoute={onOpenParticipantRoute}

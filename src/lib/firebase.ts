@@ -10,6 +10,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -129,10 +130,10 @@ export async function signOutFounder(): Promise<void> {
   await signOut(auth);
 }
 
-export async function getFounderIdToken(): Promise<string | null> {
+export async function getFounderIdToken(forceRefresh = false): Promise<string | null> {
   if (!auth.currentUser) return null;
   try {
-    return await auth.currentUser.getIdToken();
+    return await auth.currentUser.getIdToken(forceRefresh);
   } catch {
     return null;
   }
@@ -496,6 +497,8 @@ export async function updateSubmissionProcessingResultInFirestore(input: {
     }
     if (input.processingError) {
       payload.processingError = input.processingError.slice(0, 500);
+    } else {
+      payload.processingError = deleteField();
     }
     await updateDoc(doc(db, 'interviewLinks', input.linkId, 'submissions', input.submissionId), payload);
   } catch (error) {

@@ -483,3 +483,133 @@ export function sanitizeLinkDraft(input: {
     maxResponses,
   };
 }
+
+export const MISSING_ASSUMPTION_ERROR = 'Add a study assumption before tagging this response.';
+
+export function isMissingAssumptionProcessingError(errorText?: string): boolean {
+  if (!errorText) return false;
+  return errorText.trim().toLowerCase() === MISSING_ASSUMPTION_ERROR.toLowerCase();
+}
+
+export function shouldAutoProcessSubmission(params: {
+  status: SubmissionProcessingStatus;
+  processingError?: string;
+  studiesLoaded: boolean;
+  hasEffectiveAssumption: boolean;
+  alreadyInFlight: boolean;
+  alreadyAttempted: boolean;
+}): 'skip' | 'process' | 'mark_missing_assumption' {
+  if (params.alreadyInFlight || params.alreadyAttempted) {
+    return 'skip';
+  }
+  if (!params.studiesLoaded) {
+    // Wait until founder studies finish loading from Firestore before deciding assumption is missing.
+    return 'skip';
+  }
+  if (params.status === 'Processing') {
+    return params.hasEffectiveAssumption ? 'process' : 'mark_missing_assumption';
+  }
+  if (
+    params.status === 'Failed' &&
+    params.hasEffectiveAssumption &&
+    isMissingAssumptionProcessingError(params.processingError)
+  ) {
+    return 'process';
+  }
+  return 'skip';
+}
+
+export function submissionToInterviewTranscript(
+  sub: InterviewSubmissionRecord,
+): InterviewTranscriptLike {
+  const safeName = sub.participantName.trim() || 'Participant';
+  return {
+    id: sub.submissionId,
+    intervieweeName: safeName,
+    transcript: sub.transcript,
+    createdAt: sub.createdAt || sub.updatedAt || new Date().toISOString(),
+    findings: (Array.isArray(sub.findings) ? sub.findings : []).map((f) => ({
+      ...f,
+      transcriptId: sub.submissionId,
+      intervieweeName: safeName,
+    })),
+    rejectedFindings: Array.isArray(sub.rejectedFindings) ? sub.rejectedFindings : [],
+    aiUsage: sub.aiUsage,
+  };
+}
+
+export interface InterviewTranscriptLike {
+  id: string;
+  intervieweeName: string;
+  transcript: string;
+  createdAt: string;
+  findings: EvidenceFinding[];
+  rejectedFindings: RejectedFinding[];
+  aiUsage?: AiUsageStats;
+}
+
+/**
+ * Merges Ready-for-review live submissions into the main dashboard transcript list
+ * without duplicating entries, preserving manually pasted transcripts, and keeping
+ * exact participant names and tag states synchronized.
+ */
+export function mergeLiveSubmissionsIntoTranscripts(params: {
+  existing: InterviewTranscriptLike[];
+  readySubmissions: InterviewSubmissionRecord[];
+  isSampleCached: boolean;
+  dismissedIds?: ReadonlySet<string>;
+}): {
+  transcripts: InterviewTranscriptLike[];
+  didChange: boolean;
+  replacedSample: boolean;
+} {
+  const dismissed = params.dismissedIds;
+  const incoming = params.readySubmissions
+    .filter((sub) => sub.status === 'Ready for review' && !dismissed?.has(sub.submissionId))
+    .map(submissionToInterviewTranscript);
+
+  if (incoming.length === 0) {
+    return { transcripts: params.existing, didChange: false, replacedSample: false };
+  }
+
+  const incomingById = new Map(incoming.map((item) => [item.id, item]));
+  const baseList = params.isSampleCached ? [] : params.existing;
+  const seenIds = new Set<string>();
+  const next: InterviewTranscriptLike[] = [];
+
+  // Put newly arrived live submissions (not yet in baseList) at the top, newest first
+  const baseIds = new Set(baseList.map((item) => item.id));
+  const brandNew = incoming
+    .filter((item) => !baseIds.has(item.id))
+    .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+
+  for (const item of brandNew) {
+    seenIds.add(item.id);
+    next.push(item);
+  }
+
+  for (const item of baseList) {
+    if (seenIds.has(item.id)) continue;
+    const updated = incomingById.get(item.id);
+    if (updated) {
+      seenIds.add(updated.id);
+      next.push(updated);
+    } else {
+      seenIds.add(item.id);
+      next.push(item);
+    }
+  }
+
+  const didChange =
+    params.isSampleCached ||
+    next.length !== params.existing.length ||
+    JSON.stringify(next) !== JSON.stringify(params.existing);
+
+  return {
+    transcripts: didChange ? next : params.existing,
+    didChange,
+    replacedSample: params.isSampleCached && incoming.length > 0,
+  };
+}
+
+

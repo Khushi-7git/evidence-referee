@@ -412,13 +412,22 @@ async function runParticipantAnswerAnalysis(input: {
   participantName: string;
   transcript: string;
   qaTurns: InterviewTurn[];
+  forceRetry?: boolean;
 }): Promise<ProcessedSubmissionCache> {
-  const cached = processedSubmissionCache.get(input.submissionId);
-  if (cached && cached.status === 'Ready for review') {
-    return cached;
+  const cacheKey = `${input.submissionId}:${hashText(
+    `${input.assumption.trim()}|${input.participantName.trim()}|${input.transcript}`,
+  )}`;
+
+  if (input.forceRetry) {
+    processedSubmissionCache.delete(cacheKey);
+  } else {
+    const cached = processedSubmissionCache.get(cacheKey);
+    if (cached && cached.status === 'Ready for review') {
+      return cached;
+    }
   }
 
-  const existingPromise = inFlightProcessing.get(input.submissionId);
+  const existingPromise = inFlightProcessing.get(cacheKey);
   if (existingPromise) {
     return existingPromise;
   }
@@ -430,7 +439,8 @@ async function runParticipantAnswerAnalysis(input: {
         status: 'Failed',
         error: 'AI analysis service is unavailable on the server. Click Retry after checking server secrets.',
       };
-      processedSubmissionCache.set(input.submissionId, fail);
+      console.warn('[process-submission] missing GEMINI_API_KEY configuration');
+      processedSubmissionCache.set(cacheKey, fail);
       return fail;
     }
 
@@ -445,7 +455,7 @@ async function runParticipantAnswerAnalysis(input: {
         status: 'Failed',
         error: 'No participant answer text was found to tag.',
       };
-      processedSubmissionCache.set(input.submissionId, fail);
+      processedSubmissionCache.set(cacheKey, fail);
       return fail;
     }
 
@@ -470,7 +480,8 @@ CRITICAL VERBATIM QUOTE RULE:
       input.qaTurns.length > 0
         ? input.qaTurns
             .map((t, i) => {
-              const base = `Q${i + 1} (Interviewer): ${t.question}\nA${i + 1} (${input.participantName}): ${t.answer}`;
+              const qText = typeof t.question === 'string' ? t.question : '';
+              const base = `Q${i + 1} (Interviewer): ${qText}\nA${i + 1} (${input.participantName}): ${t.answer}`;
               return t.followUpQuestion && t.followUpAnswer
                 ? `${base}\nFollow-up (Interviewer): ${t.followUpQuestion}\nFollow-up Answer (${input.participantName}): ${t.followUpAnswer}`
                 : base;
@@ -480,6 +491,7 @@ CRITICAL VERBATIM QUOTE RULE:
 
     const answerChunks = splitTranscriptIntoChunks(participantAnswersOnly, 12000, 4);
     const collectedRawFindings: unknown[] = [];
+    let parsedChunkCount = 0;
     let totalUsage: AiUsageStats = { ...EMPTY_AI_USAGE };
 
     try {
@@ -529,6 +541,7 @@ Extract 1 to 6 evidence items as JSON.`;
         }
         try {
           const parsed = JSON.parse(rawText) as { findings?: unknown[] };
+          parsedChunkCount += 1;
           if (Array.isArray(parsed.findings)) {
             collectedRawFindings.push(...parsed.findings);
           }
@@ -537,12 +550,13 @@ Extract 1 to 6 evidence items as JSON.`;
         }
       }
 
-      if (totalUsage.calls > 0 && collectedRawFindings.length === 0) {
+      if (parsedChunkCount === 0) {
         const fail: ProcessedSubmissionCache = {
           status: 'Failed',
-          error: 'Tagging returned no valid structured findings. Click Retry.',
+          error: 'Tagging returned no valid structured output. Click Retry.',
         };
-        processedSubmissionCache.set(input.submissionId, fail);
+        console.warn('[process-submission] no valid JSON chunks parsed');
+        processedSubmissionCache.set(cacheKey, fail);
         return fail;
       }
 
@@ -566,22 +580,25 @@ Extract 1 to 6 evidence items as JSON.`;
         rejected,
         usage: totalUsage,
       };
-      processedSubmissionCache.set(input.submissionId, ready);
+      processedSubmissionCache.set(cacheKey, ready);
       return ready;
     } catch (err) {
       const classified = classifyServerGeminiError(err, 'Failed to tag participant transcript.');
+      console.warn(
+        `[process-submission] analysis error status=${classified.statusCode} code=${classified.code}`,
+      );
       const fail: ProcessedSubmissionCache = {
         status: 'Failed',
         error: classified.error,
       };
-      processedSubmissionCache.set(input.submissionId, fail);
+      processedSubmissionCache.set(cacheKey, fail);
       return fail;
     } finally {
-      inFlightProcessing.delete(input.submissionId);
+      inFlightProcessing.delete(cacheKey);
     }
   })();
 
-  inFlightProcessing.set(input.submissionId, work);
+  inFlightProcessing.set(cacheKey, work);
   return work;
 }
 
@@ -927,10 +944,6 @@ async function startServer() {
       return;
     }
 
-    if (forceRetry === true) {
-      processedSubmissionCache.delete(cleanSubId);
-    }
-
     const safeTurns: InterviewTurn[] = Array.isArray(qaTurns)
       ? qaTurns
           .filter((t): t is InterviewTurn => Boolean(t && typeof t.answer === 'string'))
@@ -943,6 +956,7 @@ async function startServer() {
       participantName: participantName.trim() || 'Participant',
       transcript,
       qaTurns: safeTurns,
+      forceRetry: forceRetry === true,
     });
 
     res.json(outcome);
